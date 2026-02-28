@@ -1,0 +1,81 @@
+import os
+import json
+import queue
+import sounddevice as sd
+from vosk import Model, KaldiRecognizer
+import pvporcupine
+from pvrecorder import PvRecorder
+from datetime import datetime
+
+# --- TADY VLOŽ SVŮJ KLÍČ ---
+PICOVOICE_KEY = " key
+
+# Inicializace Vosk (To je ten offline mozek, co jsi stáhl)
+if not os.path.exists("model-vosk"):
+    print("Chyba: Složka model-vosk nebyla nalezena! Zkus ji přejmenovat.")
+    exit()
+
+model_vosk = Model("model-vosk")
+rec = KaldiRecognizer(model_vosk, 16000)
+q = queue.Queue()
+
+def audio_callback(indata, frames, time, status):
+    q.put(bytes(indata))
+
+def say(text):
+    print(f"Jarvis: {text}")
+    # Používáme Jirku (medium), kterého máš ve složce
+    cmd = f'echo "{text}" | ./piper/piper --model cs_CZ-jirka-medium.onnx --output_raw | aplay -r 22050 -f S16_LE -t raw -D hw:0,0'
+    os.system(cmd)
+
+def offline_listen():
+    print("Poslouchám tvůj příkaz...")
+    with sd.RawInputStream(samplerate=16000, blocksize=8000, dtype='int16',
+                           channels=1, callback=audio_callback):
+        while True:
+            data = q.get()
+            if rec.AcceptWaveform(data):
+                result = json.loads(rec.Result())
+                return result.get("text", "").lower()
+
+# Nastavení probuzení (Jarvis)
+porcupine = pvporcupine.create(access_key=PICOVOICE_KEY, keywords=['jarvis'])
+# ReSpeaker je většinou device_index=1, pokud nepojede, zkusíme 0
+recorder = PvRecorder(device_index=1, frame_length=porcupine.frame_length)
+
+try:
+    recorder.start()
+    print("---------------------------------------")
+    print("Offline Jarvis je připraven a hlídá!")
+    print("Zavolej 'Jarvis'...")
+    print("---------------------------------------")
+    
+    while True:
+        pcm = recorder.read()
+        if porcupine.process(pcm) >= 0:
+            recorder.stop() # Zastavíme hlídku, aby mohl mluvit Vosk
+            say("Ano?")
+            
+            prikaz = offline_listen()
+            print(f"Slyšel jsem: {prikaz}")
+            
+            # Jednoduchá offline logika
+            if "hodin" in prikaz or "čas" in prikaz:
+                cas = datetime.now().strftime('%H:%M')
+                say(f"Je právě {cas}")
+            elif "kdo jsi" in prikaz:
+                say("Jsem tvůj plně offline asistent v malině.")
+            elif "ahoj" in prikaz:
+                say("Ahoj, jsem připraven ti pomoci.")
+            elif "konec" in prikaz:
+                say("Jasně, končím. Měj se.")
+                break
+            elif prikaz == "":
+                say("Promiň, nic jsem neslyšel.")
+            else:
+                say(f"Rozuměl jsem {prikaz}, ale zatím nevím, co s tím.")
+            
+            recorder.start() # Znovu začneme hlídat slovo Jarvis
+finally:
+    recorder.delete()
+    porcupine.delete()
